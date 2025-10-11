@@ -1,0 +1,95 @@
+name: Quick Security Check
+
+# Run on every push
+on: [push, pull_request]
+
+jobs:
+  quick-check:
+    runs-on: ubuntu-latest
+
+    steps:
+      # Step 1: Get the code
+      - name: 📥 Checkout code
+        uses: actions/checkout@v3
+
+      # Step 2: Setup Python
+      - name: 🐍 Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.9"
+
+      # Step 3: Display Python version
+      - name: 📋 Show Python version
+        run: python --version
+
+      # Step 4: Install base requirements
+      - name: 📦 Install base packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install bandit safety pytest pylint
+
+      # Step 5: Install project requirements (if they exist)
+      - name: 📦 Install project requirements
+        run: |
+          if [ -f requirements.txt ]; then
+            echo "Installing from requirements.txt..."
+            pip install -r requirements.txt || echo "Some packages failed to install"
+          else
+            echo "No requirements.txt found, skipping..."
+          fi
+        continue-on-error: true
+
+      # Step 6: Install dev requirements (if they exist)
+      - name: 📦 Install dev requirements
+        run: |
+          if [ -f requirements-dev.txt ]; then
+            echo "Installing from requirements-dev.txt..."
+            pip install -r requirements-dev.txt || echo "Some dev packages failed"
+          else
+            echo "No requirements-dev.txt found, skipping..."
+          fi
+        continue-on-error: true
+
+      # Step 7: List installed packages
+      - name: 📋 List installed packages
+        run: pip list
+
+      # Step 8: Check Python files exist
+      - name: 🔍 Check files
+        run: |
+          echo "Checking for Python files..."
+          ls -la *.py || echo "No Python files in root"
+          ls -la tests/ || echo "No tests directory"
+
+      # Step 9: Security scan (don't fail if issues found)
+      - name: 🔒 Security scan
+        run: |
+          echo "Running Bandit security scan..."
+          bandit -r . -ll || echo "Security issues found (not blocking)"
+        continue-on-error: true
+
+      # Step 10: Check dependencies (don't fail if issues found)
+      - name: 🛡️ Check dependencies
+        run: |
+          echo "Checking for vulnerable dependencies..."
+          safety check || echo "Some vulnerabilities found (not blocking)"
+        continue-on-error: true
+
+      # Step 11: Run tests (only if tests exist)
+      - name: 🧪 Run tests
+        run: |
+          if [ -d tests ]; then
+            echo "Running pytest..."
+            pytest tests/ -v || echo "Some tests failed (not blocking)"
+          else
+            echo "No tests directory found, skipping tests..."
+          fi
+        continue-on-error: true
+
+      # Step 12: Summary
+      - name: ✅ Summary
+        run: |
+          echo "================================"
+          echo "✅ Workflow completed!"
+          echo "================================"
+          echo "Check the logs above for any issues"
