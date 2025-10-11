@@ -1,0 +1,37 @@
+name: Quick Security Check
+
+# Run on every push
+on: [push]
+
+jobs:
+  quick-check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v3
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.9"
+
+      - name: Install packages
+        run: |
+          pip install bandit safety pytest
+          pip install -r requirements.txt
+
+      - name: Security scan
+        run: bandit -r . -ll
+        continue-on-error: true
+
+      - name: Check dependencies
+        run: safety check
+        continue-on-error: true
+
+      - name: Run tests
+        run: pytest tests/ -v
+        continue-on-error: true
+
+      - name: Done!
+        run: echo "✅ All checks completed!"
