@@ -47,14 +47,3 @@ def test_sanitize_input():
     assert "<" not in sanitized
     assert ">" not in sanitized
     print("✅ Sanitization test passed")
-
-
-if __name__ == "__main__":
-    # Run tests manually
-    print("\n=== Running Tests ===\n")
-    test_valid_username()
-    test_invalid_username_short()
-    test_valid_password()
-    test_invalid_password_weak()
-    test_sanitize_input()
-    print("\n✅ All tests passed!\n")
