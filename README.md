@@ -21,28 +21,28 @@ A secure end-to-end encrypted chat application with DevSecOps practices.
 
 1. Clone the repository:
 
-git clone https://github.com/sabinsapkota/secure-chat-app.git
-cd secure-chat-app
-pip install -r requirements.txt
+- git clone https://github.com/sabinsapkota/secure-chat-app.git
+- cd secure-chat-app
+- pip install -r requirements.txt
 
 2. Running the Application
 
-python server.py
-python client.py in new terminal
+- python server.py
+- python client.py in new terminal
 
 # First Time Setup
 
-Register with a strong password
-Scan QR code with Google Authenticator
-Save your 2FA secret key
+- Register with a strong password
+- Scan QR code with Google Authenticator
+- Save your 2FA secret key
 
 # Sending Messages
 
-Select a user from the list
-Type your message
-Press Enter or click Send
+- Select a user from the list
+- Type your message
+- Press Enter or click Send
 
 # Ephemeral Messages
 
-Go to Settings → Toggle Ephemeral Mode
-Messages will auto-delete after 24 hours
+- Go to Settings → Toggle Ephemeral Mode
+- Messages will auto-delete after 24 hours
