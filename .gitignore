@@ -1,0 +1,27 @@
+# Virtual Environment
+venv/
+env/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Database
+*.db
+
+# Private Keys
+*_private_rsa.pem
+*_public_rsa.pem
+
+# Environment Variables
+.env
+
+# Security Reports
+*.html
+bandit-report.json
+security.log
+
+# IDE
+.vscode/
+.idea/
