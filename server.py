@@ -1,9 +1,3 @@
-"""
-server.py
-Secure Chat Application Server Component (RSA-based)
-Handles socket connections, user authentication, and message relay/storage.
-"""
-
 import socketserver
 import threading
 import json
@@ -11,31 +5,54 @@ import sqlite3
 import os
 import bcrypt
 from datetime import datetime, timedelta
+import logging
+from logging.handlers import RotatingFileHandler
 
-# Check for required libraries (only needed for dependency warnings)
+# Ensure logs directory exists
+log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+os.makedirs(log_dir, exist_ok=True)
+log_file = os.path.join(log_dir, "server.log")
+
+# Configure root logger
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    handlers=[
+        RotatingFileHandler(log_file, maxBytes=10 * 1024 * 1024, backupCount=5),
+        logging.StreamHandler(),
+    ],
+)
+logger = logging.getLogger("SecureChatServer")
+logger.info("Logging initialized, writing to %s", log_file)
+
+
+# Check for required libraries
 try:
     import pyotp
 
     PYOTP_AVAILABLE = True
+    logger.info("pyotp library available")
 except ImportError:
     PYOTP_AVAILABLE = False
-    print("Warning: pyotp not installed. Install with: pip install pyotp")
+    logger.warning("pyotp not installed. Install with: pip install pyotp")
 
 
 # ==================== DATABASE MANAGER ====================
 class DatabaseManager:
     def __init__(self, db_name="secure_chat.db"):
         self.db_name = db_name
+        logger.info(f"Initializing DatabaseManager with db: {db_name}")
         self.init_database()
 
     def init_database(self):
+        logger.info("Creating database schema")
         try:
             conn = sqlite3.connect(self.db_name)
-            # Try PRAGMA key, but continue if it fails (SQLCipher not available)
             try:
                 conn.execute("PRAGMA key = 'secure_chat_key';")
-            except:
-                pass
+                logger.debug("Applied PRAGMA key for database encryption")
+            except Exception as e:
+                logger.warning(f"PRAGMA key failed: {e}")
             cursor = conn.cursor()
 
             cursor.execute(
@@ -50,7 +67,6 @@ class DatabaseManager:
                 )
                 """
             )
-
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS messages (
@@ -67,68 +83,75 @@ class DatabaseManager:
                 )
                 """
             )
-
             conn.commit()
+            logger.info("Database schema created successfully")
             self.migrate_schema(conn, cursor)
             conn.close()
         except Exception as e:
-            print(f"Database init error: {e}")
+            logger.error(
+                f"Database initialization error for {self.db_name}: {e}", exc_info=True
+            )
 
     def migrate_schema(self, conn, cursor):
+        logger.info("Checking for schema migrations")
         try:
             cursor.execute("PRAGMA table_info(users)")
             columns = [row[1] for row in cursor.fetchall()]
-
             if "role" not in columns:
                 cursor.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'user'")
                 conn.commit()
-
+                logger.info("Added 'role' column to users table")
             if "totp_secret" not in columns:
                 cursor.execute("ALTER TABLE users ADD COLUMN totp_secret TEXT")
                 conn.commit()
-
+                logger.info("Added 'totp_secret' column to users table")
             if "rsa_public_key" not in columns and "dh_public_key" in columns:
                 cursor.execute(
                     "ALTER TABLE users RENAME COLUMN dh_public_key TO rsa_public_key"
                 )
                 conn.commit()
+                logger.info(
+                    "Renamed 'dh_public_key' to 'rsa_public_key' in users table"
+                )
 
             cursor.execute("PRAGMA table_info(messages)")
             columns = [row[1] for row in cursor.fetchall()]
-
             if "ephemeral" not in columns:
                 cursor.execute(
                     "ALTER TABLE messages ADD COLUMN ephemeral BOOLEAN DEFAULT 0"
                 )
                 conn.commit()
-
+                logger.info("Added 'ephemeral' column to messages table")
             if "expiry_timestamp" not in columns:
                 cursor.execute(
                     "ALTER TABLE messages ADD COLUMN expiry_timestamp TIMESTAMP"
                 )
                 conn.commit()
-
+                logger.info("Added 'expiry_timestamp' column to messages table")
             if "encrypted_aes_key_sender" not in columns:
                 cursor.execute(
                     "ALTER TABLE messages ADD COLUMN encrypted_aes_key_sender TEXT"
                 )
                 conn.commit()
+                logger.info("Added 'encrypted_aes_key_sender' column to messages table")
+            logger.info("Schema migrations completed")
         except Exception as e:
-            print(f"Migration error: {e}")
+            logger.error(f"Schema migration error: {e}", exc_info=True)
 
     def register_user(
         self, username, password, rsa_public_key, role="user", totp_secret=None
     ):
+        logger.info(f"Registering user: {username}")
         try:
             conn = sqlite3.connect(self.db_name)
             try:
                 conn.execute("PRAGMA key = 'secure_chat_key';")
-            except:
-                pass
+                logger.debug("Applied PRAGMA key for user registration")
+            except Exception as e:
+                logger.warning(f"PRAGMA key failed: {e}")
             cursor = conn.cursor()
 
             password_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt())
-
             cursor.execute(
                 """
                 INSERT INTO users (username, password_hash, rsa_public_key, role, totp_secret)
@@ -138,20 +161,26 @@ class DatabaseManager:
             )
             conn.commit()
             conn.close()
+            logger.info(f"User {username} registered successfully")
             return True
         except sqlite3.IntegrityError:
+            logger.warning(
+                f"Registration failed for {username}: Username already exists"
+            )
             return False
         except Exception as e:
-            print(f"Register error: {e}")
+            logger.error(f"User registration error for {username}: {e}", exc_info=True)
             return False
 
     def authenticate_user(self, username, password, totp_code=None):
+        logger.info(f"Authenticating user: {username}")
         try:
             conn = sqlite3.connect(self.db_name)
             try:
                 conn.execute("PRAGMA key = 'secure_chat_key';")
-            except:
-                pass
+                logger.debug("Applied PRAGMA key for authentication")
+            except Exception as e:
+                logger.warning(f"PRAGMA key failed: {e}")
             cursor = conn.cursor()
 
             cursor.execute(
@@ -162,34 +191,45 @@ class DatabaseManager:
             conn.close()
 
             if not result or not bcrypt.checkpw(password.encode(), result[0]):
+                logger.warning(
+                    f"Authentication failed for {username}: Invalid credentials"
+                )
                 return False, None
 
             role = result[1] if len(result) > 1 and result[1] else "user"
             totp_secret = result[2] if len(result) > 2 and result[2] else None
 
-            # Verify 2FA if enabled and pyotp is available
             if totp_secret and PYOTP_AVAILABLE:
                 if not totp_code:
+                    logger.warning(
+                        f"Authentication failed for {username}: Missing TOTP code"
+                    )
                     return False, None
                 totp = pyotp.TOTP(totp_secret)
                 if not totp.verify(totp_code, valid_window=1):
+                    logger.warning(
+                        f"Authentication failed for {username}: Invalid TOTP code"
+                    )
                     return False, None
             elif totp_secret and not PYOTP_AVAILABLE:
-                print("Warning: 2FA enabled but pyotp not installed")
-                pass  # Client handles full authentication details now
+                logger.warning("2FA enabled but pyotp not installed")
+                pass
 
+            logger.info(f"User {username} authenticated successfully with role: {role}")
             return True, role
         except Exception as e:
-            print(f"Auth error: {e}")
+            logger.error(f"Authentication error for {username}: {e}", exc_info=True)
             return False, None
 
     def get_rsa_public_key(self, username):
+        logger.info(f"Retrieving RSA public key for {username}")
         try:
             conn = sqlite3.connect(self.db_name)
             try:
                 conn.execute("PRAGMA key = 'secure_chat_key';")
-            except:
-                pass
+                logger.debug("Applied PRAGMA key for public key retrieval")
+            except Exception as e:
+                logger.warning(f"PRAGMA key failed: {e}")
             cursor = conn.cursor()
 
             cursor.execute(
@@ -198,27 +238,37 @@ class DatabaseManager:
             result = cursor.fetchone()
             conn.close()
 
-            return result[0] if result else None
+            if result:
+                logger.info(f"RSA public key retrieved for {username}")
+                return result[0]
+            logger.warning(f"No RSA public key found for {username}")
+            return None
         except Exception as e:
-            print(f"Get public key error: {e}")
+            logger.error(
+                f"Error retrieving public key for {username}: {e}", exc_info=True
+            )
             return None
 
     def get_role(self, username):
+        logger.info(f"Retrieving role for {username}")
         try:
             conn = sqlite3.connect(self.db_name)
             try:
                 conn.execute("PRAGMA key = 'secure_chat_key';")
-            except:
-                pass
+                logger.debug("Applied PRAGMA key for role retrieval")
+            except Exception as e:
+                logger.warning(f"PRAGMA key failed: {e}")
             cursor = conn.cursor()
 
             cursor.execute("SELECT role FROM users WHERE username = ?", (username,))
             result = cursor.fetchone()
             conn.close()
 
-            return result[0] if result else "user"
+            role = result[0] if result else "user"
+            logger.info(f"Role for {username}: {role}")
+            return role
         except Exception as e:
-            print(f"Get role error: {e}")
+            logger.error(f"Error retrieving role for {username}: {e}", exc_info=True)
             return "user"
 
     def save_message(
@@ -230,21 +280,24 @@ class DatabaseManager:
         ephemeral=False,
         encrypted_aes_key_sender=None,
     ):
-        """Save message and both encrypted AES keys (recipient + sender if provided)."""
+        logger.info(
+            f"Saving message from {sender} to {recipient}, ephemeral={ephemeral}"
+        )
         try:
             conn = sqlite3.connect(self.db_name)
             try:
                 conn.execute("PRAGMA key = 'secure_chat_key';")
-            except:
-                pass
+                logger.debug("Applied PRAGMA key for message save")
+            except Exception as e:
+                logger.warning(f"PRAGMA key failed: {e}")
             cursor = conn.cursor()
 
             expiry = None
             if ephemeral:
-                # Set a 24 hour expiry for ephemeral messages
                 expiry = (datetime.utcnow() + timedelta(minutes=3)).strftime(
                     "%Y-%m-%d %H:%M:%S"
                 )
+                logger.debug(f"Set ephemeral message expiry: {expiry}")
 
             cursor.execute(
                 """
@@ -261,26 +314,30 @@ class DatabaseManager:
                     expiry,
                 ),
             )
-
             conn.commit()
             conn.close()
+            logger.info(f"Message from {sender} to {recipient} saved successfully")
         except Exception as e:
-            print(f"Save message error: {e}")
+            logger.error(
+                f"Error saving message from {sender} to {recipient}: {e}", exc_info=True
+            )
 
     def get_messages(self, username):
+        logger.info(f"Retrieving messages for {username}")
         try:
             conn = sqlite3.connect(self.db_name)
             try:
                 conn.execute("PRAGMA key = 'secure_chat_key';")
-            except:
-                pass
+                logger.debug("Applied PRAGMA key for message retrieval")
+            except Exception as e:
+                logger.warning(f"PRAGMA key failed: {e}")
             cursor = conn.cursor()
 
-            # Clean up expired messages
             cursor.execute(
                 "DELETE FROM messages WHERE expiry_timestamp < CURRENT_TIMESTAMP"
             )
             conn.commit()
+            logger.debug("Cleaned up expired messages")
 
             cursor.execute(
                 """
@@ -292,40 +349,45 @@ class DatabaseManager:
                 """,
                 (username, username),
             )
-
             messages = cursor.fetchall()
             conn.close()
-
+            logger.info(f"Retrieved {len(messages)} messages for {username}")
             return messages
         except Exception as e:
-            print(f"Get messages error: {e}")
+            logger.error(
+                f"Error retrieving messages for {username}: {e}", exc_info=True
+            )
             return []
 
     def get_all_users(self):
+        logger.info("Retrieving all users")
         try:
             conn = sqlite3.connect(self.db_name)
             try:
                 conn.execute("PRAGMA key = 'secure_chat_key';")
-            except:
-                pass
+                logger.debug("Applied PRAGMA key for user list retrieval")
+            except Exception as e:
+                logger.warning(f"PRAGMA key failed: {e}")
             cursor = conn.cursor()
 
             cursor.execute("SELECT username FROM users")
             users = [row[0] for row in cursor.fetchall()]
             conn.close()
-
+            logger.info(f"Retrieved {len(users)} users")
             return users
         except Exception as e:
-            print(f"Get users error: {e}")
+            logger.error(f"Error retrieving users: {e}", exc_info=True)
             return []
 
     def get_admin_logs(self):
+        logger.info("Retrieving admin logs")
         try:
             conn = sqlite3.connect(self.db_name)
             try:
                 conn.execute("PRAGMA key = 'secure_chat_key';")
-            except:
-                pass
+                logger.debug("Applied PRAGMA key for admin logs")
+            except Exception as e:
+                logger.warning(f"PRAGMA key failed: {e}")
             cursor = conn.cursor()
 
             cursor.execute(
@@ -333,13 +395,12 @@ class DatabaseManager:
                 SELECT sender, recipient, timestamp FROM messages ORDER BY timestamp DESC LIMIT 100
                 """
             )
-
             logs = cursor.fetchall()
             conn.close()
-
+            logger.info(f"Retrieved {len(logs)} admin log entries")
             return logs
         except Exception as e:
-            print(f"Get logs error: {e}")
+            logger.error(f"Error retrieving admin logs: {e}", exc_info=True)
             return []
 
 
@@ -348,12 +409,14 @@ class ChatServer:
     def __init__(self, host="localhost", port=12345):
         self.host = host
         self.port = port
-        self.clients = {}  # username: socket
+        self.clients = {}
         self.db = DatabaseManager()
         self.running = False
+        logger.info(f"Initializing ChatServer on {host}:{port}")
 
     def start(self):
         self.running = True
+        logger.info(f"Starting server on {self.host}:{self.port}")
         try:
             server = socketserver.ThreadingTCPServer(
                 (self.host, self.port), self.Handler
@@ -362,68 +425,68 @@ class ChatServer:
             server_thread = threading.Thread(target=server.serve_forever)
             server_thread.daemon = True
             server_thread.start()
-            print(f"✅ Server started on {self.host}:{self.port}")
+            logger.info(f"✅ Server started successfully on {self.host}:{self.port}")
         except Exception as e:
-            print(f"❌ Server start error: {e}")
+            logger.error(f"❌ Server start error: {e}", exc_info=True)
             self.running = False
 
     def stop(self):
-        # In a production app, you'd close all client sockets and stop the server loop.
         self.running = False
-        print("Server shutdown initiated.")
-        # NOTE: Stopping ThreadingTCPServer cleanly is complex and usually requires closing sockets
-        # and calling server.shutdown(). For this simple script, we rely on process termination.
+        logger.info("Server shutdown initiated")
+        # Note: Clean shutdown requires closing sockets and server.shutdown()
 
     def broadcast(self, message_data, exclude=None):
+        logger.info(f"Broadcasting message: {message_data.get('action', 'unknown')}")
         for username, client_sock in list(self.clients.items()):
             if username != exclude:
                 try:
                     client_sock.sendall(json.dumps(message_data).encode() + b"\n")
-                except:
-                    # Connection failed, client has disconnected
+                    logger.debug(f"Sent broadcast to {username}")
+                except Exception as e:
+                    logger.warning(f"Failed to broadcast to {username}: {e}")
                     if username in self.clients:
-                        print(f"Client {username} disconnected (broadcast fail).")
+                        logger.info(f"Client {username} disconnected during broadcast")
                         del self.clients[username]
                         self.broadcast({"action": "user_left", "user": username})
 
     def handle_login(self, msg, handler):
         username = msg.get("username")
+        logger.info(f"Handling login for {username}")
         if not username:
+            logger.warning("Login failed: Missing username")
             handler.request.sendall(b"LOGIN_FAILED\n")
             return
 
-        # prevent duplicate logins
         if username in self.clients:
+            logger.warning(f"Login failed for {username}: Already logged in")
             handler.request.sendall(b"LOGIN_FAILED\n")
             return
 
-        # Add client socket and record username on handler
         self.clients[username] = handler.request
-        handler.username = username  # mark handler with username for cleanup
+        handler.username = username
         handler.request.sendall(b"LOGIN_SUCCESS\n")
-        print(f"User {username} logged in.")
+        logger.info(f"User {username} logged in successfully")
         self.broadcast({"action": "user_joined", "user": username})
 
     def handle_message(self, msg, handler):
+        logger.info(f"Handling message: {msg.get('action', 'unknown')}")
         try:
-            # Safely determine the sender
             sender = getattr(handler, "username", None)
             if not sender:
-                # fallback: search in clients mapping
                 sender = next(
                     (k for k, v in self.clients.items() if v == handler.request), None
                 )
-
             if not sender:
-                print("Handle message error: sender unknown.")
+                logger.warning("Message handling failed: Sender unknown")
                 return
 
             recipient = msg.get("recipient")
             if not recipient:
-                print("Handle message error: recipient missing.")
+                logger.warning(
+                    f"Message handling failed for {sender}: Recipient missing"
+                )
                 return
 
-            # Save message to DB (include both encrypted_aes_key and encrypted_aes_key_sender if provided)
             self.db.save_message(
                 sender,
                 recipient,
@@ -433,9 +496,7 @@ class ChatServer:
                 encrypted_aes_key_sender=msg.get("encrypted_aes_key_sender"),
             )
 
-            # Relay the message to the recipient if they are online.
             if recipient in self.clients:
-                # For privacy, include only the fields needed by recipient to decrypt:
                 recipient_payload = {
                     "action": "message",
                     "data": {
@@ -451,76 +512,80 @@ class ChatServer:
                     self.clients[recipient].sendall(
                         json.dumps(recipient_payload).encode() + b"\n"
                     )
+                    logger.info(f"Message relayed from {sender} to {recipient}")
                 except Exception as e:
-                    print(f"Failed to send to recipient {recipient}: {e}")
+                    logger.warning(f"Failed to send message to {recipient}: {e}")
 
-            # Notify all clients about the new message (to update user lists / badges)
             self.broadcast(
                 {"action": "new_message", "sender": sender, "recipient": recipient},
                 exclude=sender,
             )
-
         except Exception as e:
-            print(f"Handle message error: {e}")
+            logger.error(
+                f"Message handling error from {sender} to {recipient}: {e}",
+                exc_info=True,
+            )
 
     def handle_logout(self, msg, handler):
+        logger.info(f"Handling logout request")
         try:
             sender = getattr(handler, "username", None)
             if not sender:
                 sender = next(
                     (k for k, v in self.clients.items() if v == handler.request), None
                 )
-
             if sender and sender in self.clients:
                 del self.clients[sender]
-                print(f"User {sender} logged out.")
+                logger.info(f"User {sender} logged out successfully")
                 self.broadcast({"action": "user_left", "user": sender})
+            else:
+                logger.warning(f"Logout failed: Sender {sender} not found")
         except Exception as e:
-            print(f"Handle logout error: {e}")
+            logger.error(f"Logout error: {e}", exc_info=True)
 
     def handle_delete_message(self, msg, handler):
-        """
-        Delete a message from DB. Only the original sender may delete.
-        Instead of removing row, we replace encrypted_message with the placeholder
-        and null out AES keys so clients see "This message was deleted."
-        """
+        logger.info(f"Handling message deletion request: {msg.get('message_id')}")
         try:
             message_id = msg.get("message_id")
             if message_id is None:
+                logger.warning("Message deletion failed: Missing message_id")
                 return
 
-            # Who is requesting the deletion?
             requester = getattr(handler, "username", None)
             if not requester:
                 requester = next(
                     (k for k, v in self.clients.items() if v == handler.request), None
                 )
-
             if not requester:
+                logger.warning("Message deletion failed: Requester unknown")
                 return
 
             conn = sqlite3.connect(self.db.db_name)
             try:
                 conn.execute("PRAGMA key = 'secure_chat_key';")
-            except:
-                pass
+                logger.debug("Applied PRAGMA key for message deletion")
+            except Exception as e:
+                logger.warning(f"PRAGMA key failed: {e}")
             cursor = conn.cursor()
 
-            # Verify message exists and requester is the sender
             cursor.execute("SELECT sender FROM messages WHERE id = ?", (message_id,))
             row = cursor.fetchone()
             if not row:
                 conn.close()
+                logger.warning(
+                    f"Message deletion failed: Message {message_id} not found"
+                )
                 return
 
             original_sender = row[0]
             if original_sender != requester:
-                # Not allowed: only sender can delete
                 conn.close()
+                logger.warning(
+                    f"Message deletion failed: {requester} not authorized to delete {message_id}"
+                )
                 return
 
             placeholder = "This message was deleted."
-
             cursor.execute(
                 """
                 UPDATE messages
@@ -532,33 +597,33 @@ class ChatServer:
             conn.commit()
             conn.close()
 
-            # Broadcast deletion to everyone, so clients update their UI
             self.broadcast({"action": "message_deleted", "message_id": message_id})
-            print(f"Message {message_id} deleted by {requester}.")
-
+            logger.info(f"Message {message_id} deleted by {requester}")
         except Exception as e:
-            print(f"Delete message error: {e}")
+            logger.error(
+                f"Message deletion error for message {message_id}: {e}", exc_info=True
+            )
 
     class Handler(socketserver.BaseRequestHandler):
         def handle(self):
-            # Handler runs in its own thread
-            # We will set self.username once a successful login occurs
+            logger.info("New client connection established")
             try:
                 buffer = ""
                 while True:
                     data = self.request.recv(4096)
                     if not data:
+                        logger.info("Client disconnected: No data received")
                         break
                     buffer += data.decode(errors="ignore")
-                    # Process line-by-line (newline-delimited messages)
                     while "\n" in buffer:
                         line, buffer = buffer.split("\n", 1)
                         if not line.strip():
                             continue
                         try:
                             msg = json.loads(line)
-                        except json.JSONDecodeError:
-                            print(f"Received invalid JSON: {line}")
+                            logger.debug(f"Received message: {msg}")
+                        except json.JSONDecodeError as e:
+                            logger.warning(f"Received invalid JSON: {line}, error: {e}")
                             continue
 
                         action = msg.get("action", "")
@@ -568,21 +633,14 @@ class ChatServer:
                         if method:
                             method(msg, self)
                         else:
-                            print(f"No handler for action: {action}")
-
+                            logger.warning(f"No handler for action: {action}")
             except Exception as e:
-                # Catch generic connection errors
-                pass
-
+                logger.error(f"Client connection error: {e}", exc_info=True)
             finally:
-                # Cleanup on disconnect
                 username = getattr(self, "username", None)
                 if username and username in self.server.handler_server.clients:
-                    try:
-                        del self.server.handler_server.clients[username]
-                    except:
-                        pass
-                    print(f"Client {username} disconnected.")
+                    del self.server.handler_server.clients[username]
+                    logger.info(f"Client {username} disconnected")
                     self.server.handler_server.broadcast(
                         {"action": "user_left", "user": username}
                     )
@@ -592,17 +650,15 @@ class ChatServer:
 if __name__ == "__main__":
     import time
 
-    # Simple check to confirm dependencies
-    print("Starting Secure Chat Server...")
-    print(f"pyotp available: {PYOTP_AVAILABLE}")
+    logger.info("Starting Secure Chat Server")
+    logger.info(f"pyotp available: {PYOTP_AVAILABLE}")
 
     server = ChatServer()
     server.start()
 
-    # Keep the main thread alive so the server's daemon threads can run
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        print("\nServer manually shut down.")
+        logger.info("Server manually shut down")
         server.stop()

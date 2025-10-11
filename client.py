@@ -23,6 +23,26 @@ import bcrypt
 import time
 import secrets  # Used for fallback TOTP secret generation
 from validators import InputValidator
+import logging
+from logging.handlers import RotatingFileHandler
+
+# Ensure logs directory exists
+log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+os.makedirs(log_dir, exist_ok=True)
+log_file = os.path.join(log_dir, "client.log")
+
+# Configure root logger
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    handlers=[
+        RotatingFileHandler(log_file, maxBytes=10 * 1024 * 1024, backupCount=5),
+        logging.StreamHandler(),
+    ],
+)
+logger = logging.getLogger("SecureChatServer")
+logger.info("Logging initialized, writing to %s", log_file)
+
 
 # Check for required libraries
 try:
@@ -193,6 +213,7 @@ class DatabaseManager:
 
             return True, role
         except Exception as e:
+            logger.warning(f"Authentication failed for username: {username}")
             return False, None
 
     def get_rsa_public_key(self, username):
@@ -383,7 +404,7 @@ class EncryptionManager:
             combined = iv + encrypted
             return base64.b64encode(combined).decode()
         except Exception as e:
-            print(f"Encryption error: {e}")
+            logger.error(f"Encryption error: {e}", exc_info=True)
             return None
 
     @staticmethod

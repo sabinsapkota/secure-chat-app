@@ -1,0 +1,30 @@
+2025-10-11 22:30:38,368 - SecureChatServer - INFO - Logging initialized, writing to C:\Users\sabin\secure-chat-app\logs\server.log
+2025-10-11 22:30:38,400 - SecureChatServer - INFO - pyotp library available
+2025-10-11 22:30:38,402 - SecureChatServer - INFO - Starting Secure Chat Server
+2025-10-11 22:30:38,403 - SecureChatServer - INFO - pyotp available: True
+2025-10-11 22:30:38,403 - SecureChatServer - INFO - Initializing DatabaseManager with db: secure_chat.db
+2025-10-11 22:30:38,404 - SecureChatServer - INFO - Creating database schema
+2025-10-11 22:30:38,405 - SecureChatServer - INFO - Database schema created successfully
+2025-10-11 22:30:38,406 - SecureChatServer - INFO - Checking for schema migrations
+2025-10-11 22:30:38,407 - SecureChatServer - INFO - Schema migrations completed
+2025-10-11 22:30:38,407 - SecureChatServer - INFO - Initializing ChatServer on localhost:12345
+2025-10-11 22:30:38,408 - SecureChatServer - INFO - Starting server on localhost:12345
+2025-10-11 22:31:56,981 - SecureChatServer - INFO - New client connection established
+2025-10-11 22:31:56,981 - SecureChatServer - INFO - Handling login for sabin2
+2025-10-11 22:31:56,982 - SecureChatServer - INFO - User sabin2 logged in successfully
+2025-10-11 22:31:56,982 - SecureChatServer - INFO - Broadcasting message: user_joined
+2025-10-11 22:32:12,216 - SecureChatServer - INFO - Handling message: message
+2025-10-11 22:32:12,216 - SecureChatServer - INFO - Saving message from sabin2 to admin, ephemeral=False
+2025-10-11 22:32:12,225 - SecureChatServer - INFO - Message from sabin2 to admin saved successfully
+2025-10-11 22:32:12,226 - SecureChatServer - INFO - Broadcasting message: new_message
+2025-10-11 22:32:22,359 - SecureChatServer - INFO - Handling message: message
+2025-10-11 22:32:22,359 - SecureChatServer - INFO - Saving message from sabin2 to sabin, ephemeral=False
+2025-10-11 22:32:22,367 - SecureChatServer - INFO - Message from sabin2 to sabin saved successfully
+2025-10-11 22:32:22,367 - SecureChatServer - INFO - Broadcasting message: new_message
+2025-10-11 22:32:30,912 - SecureChatServer - ERROR - Client connection error: [WinError 10054] An existing connection was forcibly closed by the remote host
+Traceback (most recent call last):
+  File "C:\Users\sabin\secure-chat-app\server.py", line 613, in handle
+    data = self.request.recv(4096)
+ConnectionResetError: [WinError 10054] An existing connection was forcibly closed by the remote host
+2025-10-11 22:32:30,913 - SecureChatServer - INFO - Client sabin2 disconnected
+2025-10-11 22:32:30,914 - SecureChatServer - INFO - Broadcasting message: user_left
