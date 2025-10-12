@@ -7,15 +7,22 @@ import bcrypt
 from datetime import datetime, timedelta
 import logging
 from logging.handlers import RotatingFileHandler
+from validators import InputValidator  # Assuming InputValidator is available
 
 # Ensure logs directory exists
-log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
-os.makedirs(log_dir, exist_ok=True)
+log_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "logs"))
+try:
+    os.makedirs(log_dir, exist_ok=True)
+    logger = logging.getLogger("SecureChatServer")
+    logger.debug("Logs directory created or exists: %s", log_dir)
+except Exception as e:
+    print(f"Failed to create logs directory: {e}")
+    raise
 log_file = os.path.join(log_dir, "server.log")
 
-# Configure root logger
+# Configure logging
 logging.basicConfig(
-    level=logging.INFO,
+    level=logging.DEBUG,  # Set to DEBUG for detailed output
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     handlers=[
         RotatingFileHandler(log_file, maxBytes=10 * 1024 * 1024, backupCount=5),
@@ -23,8 +30,7 @@ logging.basicConfig(
     ],
 )
 logger = logging.getLogger("SecureChatServer")
-logger.info("Logging initialized, writing to %s", log_file)
-
+logger.debug("Logging initialized, writing to %s", log_file)
 
 # Check for required libraries
 try:
@@ -412,6 +418,7 @@ class ChatServer:
         self.clients = {}
         self.db = DatabaseManager()
         self.running = False
+        self.login_attempts = {}  # Track login attempts for rate-limiting
         logger.info(f"Initializing ChatServer on {host}:{port}")
 
     def start(self):
@@ -429,6 +436,7 @@ class ChatServer:
         except Exception as e:
             logger.error(f"❌ Server start error: {e}", exc_info=True)
             self.running = False
+            raise
 
     def stop(self):
         self.running = False
@@ -451,21 +459,36 @@ class ChatServer:
 
     def handle_login(self, msg, handler):
         username = msg.get("username")
+        password = msg.get("password")
         logger.info(f"Handling login for {username}")
-        if not username:
-            logger.warning("Login failed: Missing username")
-            handler.request.sendall(b"LOGIN_FAILED\n")
+        if not username or not password:
+            logger.warning("Login failed: Missing username or password")
+            handler.request.sendall(b"LOGIN_FAILED: Missing credentials\n")
             return
+
+        # Rate-limiting
+        if username in self.login_attempts and self.login_attempts[username] > 5:
+            logger.warning(f"Rate limit exceeded for {username}")
+            handler.request.sendall(b"LOGIN_FAILED: Too many attempts\n")
+            return
+        self.login_attempts[username] = self.login_attempts.get(username, 0) + 1
 
         if username in self.clients:
             logger.warning(f"Login failed for {username}: Already logged in")
-            handler.request.sendall(b"LOGIN_FAILED\n")
+            handler.request.sendall(b"LOGIN_FAILED: Already logged in\n")
+            return
+
+        # Validate credentials
+        authenticated, role = self.db.authenticate_user(username, password)
+        if not authenticated:
+            logger.warning(f"Login failed for {username}: Invalid credentials")
+            handler.request.sendall(b"LOGIN_FAILED: Invalid credentials\n")
             return
 
         self.clients[username] = handler.request
         handler.username = username
         handler.request.sendall(b"LOGIN_SUCCESS\n")
-        logger.info(f"User {username} logged in successfully")
+        logger.info(f"User {username} logged in successfully with role: {role}")
         self.broadcast({"action": "user_joined", "user": username})
 
     def handle_message(self, msg, handler):
@@ -477,7 +500,8 @@ class ChatServer:
                     (k for k, v in self.clients.items() if v == handler.request), None
                 )
             if not sender:
-                logger.warning("Message handling failed: Sender unknown")
+                logger.warning("Message handling failed: Sender not authenticated")
+                handler.request.sendall(b"ERROR: Not authenticated\n")
                 return
 
             recipient = msg.get("recipient")
@@ -485,12 +509,37 @@ class ChatServer:
                 logger.warning(
                     f"Message handling failed for {sender}: Recipient missing"
                 )
+                handler.request.sendall(b"ERROR: Recipient missing\n")
+                return
+
+            # Validate and sanitize message
+            message = msg.get("encrypted_message")
+            if not message:
+                logger.warning(f"Message handling failed for {sender}: Message missing")
+                handler.request.sendall(b"ERROR: Message missing\n")
+                return
+
+            # Check for malicious inputs
+            sanitized_message = InputValidator.sanitize_input(message)
+            if len(message) > 10000:  # Prevent buffer overflow
+                logger.warning(f"Message too large from {sender}")
+                handler.request.sendall(b"ERROR: Message too large\n")
+                return
+            if message != sanitized_message:
+                logger.warning(f"Malicious input detected from {sender}: {message}")
+                handler.request.sendall(b"ERROR: Invalid message content\n")
+                return
+
+            # Verify recipient exists
+            if recipient not in self.db.get_all_users():
+                logger.warning(f"Recipient {recipient} does not exist")
+                handler.request.sendall(b"ERROR: Invalid recipient\n")
                 return
 
             self.db.save_message(
                 sender,
                 recipient,
-                msg.get("encrypted_message"),
+                sanitized_message,
                 encrypted_aes_key=msg.get("encrypted_aes_key"),
                 ephemeral=msg.get("ephemeral", False),
                 encrypted_aes_key_sender=msg.get("encrypted_aes_key_sender"),
@@ -502,7 +551,7 @@ class ChatServer:
                     "data": {
                         "sender": sender,
                         "recipient": recipient,
-                        "encrypted_message": msg.get("encrypted_message"),
+                        "encrypted_message": sanitized_message,
                         "encrypted_aes_key": msg.get("encrypted_aes_key"),
                         "timestamp": msg.get("timestamp"),
                         "ephemeral": msg.get("ephemeral", False),
@@ -513,8 +562,13 @@ class ChatServer:
                         json.dumps(recipient_payload).encode() + b"\n"
                     )
                     logger.info(f"Message relayed from {sender} to {recipient}")
+                    handler.request.sendall(b"MESSAGE_SENT\n")
                 except Exception as e:
                     logger.warning(f"Failed to send message to {recipient}: {e}")
+                    handler.request.sendall(b"ERROR: Failed to send message\n")
+            else:
+                logger.info(f"Recipient {recipient} offline, message saved")
+                handler.request.sendall(b"MESSAGE_SENT\n")
 
             self.broadcast(
                 {"action": "new_message", "sender": sender, "recipient": recipient},
@@ -525,6 +579,7 @@ class ChatServer:
                 f"Message handling error from {sender} to {recipient}: {e}",
                 exc_info=True,
             )
+            handler.request.sendall(b"ERROR: Server error\n")
 
     def handle_logout(self, msg, handler):
         logger.info(f"Handling logout request")
@@ -538,10 +593,13 @@ class ChatServer:
                 del self.clients[sender]
                 logger.info(f"User {sender} logged out successfully")
                 self.broadcast({"action": "user_left", "user": sender})
+                handler.request.sendall(b"LOGOUT_SUCCESS\n")
             else:
                 logger.warning(f"Logout failed: Sender {sender} not found")
+                handler.request.sendall(b"ERROR: Not logged in\n")
         except Exception as e:
             logger.error(f"Logout error: {e}", exc_info=True)
+            handler.request.sendall(b"ERROR: Server error\n")
 
     def handle_delete_message(self, msg, handler):
         logger.info(f"Handling message deletion request: {msg.get('message_id')}")
@@ -549,6 +607,7 @@ class ChatServer:
             message_id = msg.get("message_id")
             if message_id is None:
                 logger.warning("Message deletion failed: Missing message_id")
+                handler.request.sendall(b"ERROR: Missing message_id\n")
                 return
 
             requester = getattr(handler, "username", None)
@@ -557,7 +616,8 @@ class ChatServer:
                     (k for k, v in self.clients.items() if v == handler.request), None
                 )
             if not requester:
-                logger.warning("Message deletion failed: Requester unknown")
+                logger.warning("Message deletion failed: Requester not authenticated")
+                handler.request.sendall(b"ERROR: Not authenticated\n")
                 return
 
             conn = sqlite3.connect(self.db.db_name)
@@ -575,6 +635,7 @@ class ChatServer:
                 logger.warning(
                     f"Message deletion failed: Message {message_id} not found"
                 )
+                handler.request.sendall(b"ERROR: Message not found\n")
                 return
 
             original_sender = row[0]
@@ -583,6 +644,7 @@ class ChatServer:
                 logger.warning(
                     f"Message deletion failed: {requester} not authorized to delete {message_id}"
                 )
+                handler.request.sendall(b"ERROR: Not authorized\n")
                 return
 
             placeholder = "This message was deleted."
@@ -599,43 +661,53 @@ class ChatServer:
 
             self.broadcast({"action": "message_deleted", "message_id": message_id})
             logger.info(f"Message {message_id} deleted by {requester}")
+            handler.request.sendall(b"MESSAGE_DELETED\n")
         except Exception as e:
             logger.error(
                 f"Message deletion error for message {message_id}: {e}", exc_info=True
             )
+            handler.request.sendall(b"ERROR: Server error\n")
 
     class Handler(socketserver.BaseRequestHandler):
         def handle(self):
             logger.info("New client connection established")
+            self.request.settimeout(5)  # Prevent server-side hangs
             try:
                 buffer = ""
                 while True:
-                    data = self.request.recv(4096)
-                    if not data:
-                        logger.info("Client disconnected: No data received")
+                    try:
+                        data = self.request.recv(4096)
+                        if not data:
+                            logger.info("Client disconnected: No data received")
+                            break
+                        buffer += data.decode(errors="ignore")
+                        while "\n" in buffer:
+                            line, buffer = buffer.split("\n", 1)
+                            if not line.strip():
+                                continue
+                            try:
+                                msg = json.loads(line)
+                                logger.debug(f"Received message: {msg}")
+                                action = msg.get("action", "")
+                                method = getattr(
+                                    self.server.handler_server, f"handle_{action}", None
+                                )
+                                if method:
+                                    method(msg, self)
+                                else:
+                                    logger.warning(f"No handler for action: {action}")
+                                    self.request.sendall(b"ERROR: Invalid action\n")
+                            except json.JSONDecodeError as e:
+                                logger.warning(
+                                    f"Received invalid JSON: {line}, error: {e}"
+                                )
+                                self.request.sendall(b"ERROR: Invalid JSON\n")
+                    except socket.timeout:
+                        logger.warning("Client connection timed out")
                         break
-                    buffer += data.decode(errors="ignore")
-                    while "\n" in buffer:
-                        line, buffer = buffer.split("\n", 1)
-                        if not line.strip():
-                            continue
-                        try:
-                            msg = json.loads(line)
-                            logger.debug(f"Received message: {msg}")
-                        except json.JSONDecodeError as e:
-                            logger.warning(f"Received invalid JSON: {line}, error: {e}")
-                            continue
-
-                        action = msg.get("action", "")
-                        method = getattr(
-                            self.server.handler_server, f"handle_{action}", None
-                        )
-                        if method:
-                            method(msg, self)
-                        else:
-                            logger.warning(f"No handler for action: {action}")
-            except Exception as e:
-                logger.error(f"Client connection error: {e}", exc_info=True)
+                    except Exception as e:
+                        logger.error(f"Client connection error: {e}", exc_info=True)
+                        break
             finally:
                 username = getattr(self, "username", None)
                 if username and username in self.server.handler_server.clients:
@@ -652,6 +724,12 @@ if __name__ == "__main__":
 
     logger.info("Starting Secure Chat Server")
     logger.info(f"pyotp available: {PYOTP_AVAILABLE}")
+
+    # Register a test user for DAST tests
+    db = DatabaseManager()
+    db.register_user("alice", "password123", "dummy_rsa_key", role="user")
+    db.register_user("bob", "password123", "dummy_rsa_key", role="user")
+    db.register_user("admin", "adminpass", "dummy_rsa_key", role="admin")
 
     server = ChatServer()
     server.start()

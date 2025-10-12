@@ -4,23 +4,37 @@ import json
 import logging
 import sys
 import os
+from logging.handlers import RotatingFileHandler
+
+# Ensure logs directory exists
+# Ensure logs directory exists
+log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+os.makedirs(log_dir, exist_ok=True)
+log_file = os.path.join(log_dir, "dast_test.log")
+
+# Configure root logger
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    handlers=[
+        RotatingFileHandler(log_file, maxBytes=10 * 1024 * 1024, backupCount=5),
+        logging.StreamHandler(),
+    ],
+)
+logger = logging.getLogger("SecureChatServer")
+logger.info("Logging initialized, writing to %s", log_file)
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
 from validators import InputValidator
-
-# Configure logging for ELK integration
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-)
-logger = logging.getLogger("SecureChatDAST")
 
 
 @pytest.fixture(scope="module")
 def server_connection():
     """Fixture to connect to the running server."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(5)  # Prevent hanging
     try:
+        logger.debug("Attempting to connect to localhost:12345")
         sock.connect(("localhost", 12345))
         logger.info("Connected to server for DAST testing")
         yield sock
@@ -71,7 +85,6 @@ def test_dast_xss(server_connection):
         server_connection.sendall(json.dumps(payload).encode() + b"\n")
         response = server_connection.recv(1024).decode()
         logger.info(f"XSS test: Sent {payload}, got {response}")
-        # Verify sanitized output (based on validators.py not removing '/')
         expected_sanitized = InputValidator.sanitize_input(payload["message"])
         assert (
             expected_sanitized == "scriptalert(xss)/script"
